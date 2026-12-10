@@ -70,6 +70,10 @@ if(BUILD_TESTING)
   # uncomment the line when this package is not in a git repo
   #set(ament_cmake_cpplint_FOUND TRUE)
   ament_lint_auto_find_test_dependencies()
+
+  # the same points must give the same merged scan in every LiDAR cloud layout
+  find_package(launch_testing_ament_cmake REQUIRED)
+  add_launch_test(test/test_layouts.py TIMEOUT 180)
 endif()
 
 ament_package()
