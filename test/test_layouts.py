@@ -9,6 +9,9 @@ The test starts the merger and the cloud-to-scan node with the package's own con
 static transforms, publishes the same walls on the three LiDAR topics in each layout in turn,
 and compares the merged scans. The walls are sized so that no horizontal slice reaches the
 merger's ground filter minimum, so the result does not depend on its random sampling.
+Each cloud also carries a few no-return points at 0, 0, 0, as the real driver and the simulator
+send them; the merger's footprint crop box must remove them, so no beam may be closer than the
+walls.
 
 Run: colcon test --packages-select ros2_laser_scan_merger
 """
@@ -40,6 +43,10 @@ LIDARS = [
     ('/mid70/left_scan/points', 'test_left_lidar', (0.0, 0.5, 0.0, math.pi / 2)),
 ]
 
+# The real driver and the simulator send a point with no return as 0, 0, 0. After the move to
+# the target frame it sits on the LiDAR itself, inside the robot's footprint crop box.
+NO_RETURNS = np.zeros((5, 3))
+
 # name -> (fields as (name, offset, PointField type, numpy type), point_step in bytes)
 F32, U8 = (PointField.FLOAT32, '<f4'), (PointField.UINT8, 'u1')
 LAYOUTS = {
@@ -61,6 +68,17 @@ def wall_points():
     minimum)."""
     y, z = np.meshgrid(np.arange(-2.0, 2.01, 0.25), np.arange(-0.3, 0.91, 0.3))
     return np.column_stack([np.full(y.size, 4.0), y.ravel(), z.ravel()])
+
+
+def nearest_wall_m():
+    """Horizontal distance from the target frame's origin to the nearest wall point."""
+    walls = wall_points()
+    nearest = math.inf
+    for _, _, (mx, my, _, yaw) in LIDARS:
+        x = mx + math.cos(yaw) * walls[:, 0] - math.sin(yaw) * walls[:, 1]
+        y = my + math.sin(yaw) * walls[:, 0] + math.cos(yaw) * walls[:, 1]
+        nearest = min(nearest, float(np.hypot(x, y).min()))
+    return nearest
 
 
 def make_cloud(xyz, layout, frame_id, stamp):
@@ -116,7 +134,8 @@ class LayoutTest(unittest.TestCase):
     def merged_scan(self, layout, stamp_sec, timeout_s=30.0):
         """Ranges of the merged scan of the walls sent in this layout, stamped stamp_sec."""
         stamp = Time(sec=stamp_sec)
-        clouds = [make_cloud(wall_points(), layout, frame, stamp) for _, frame, _ in LIDARS]
+        points = np.vstack([wall_points(), NO_RETURNS])
+        clouds = [make_cloud(points, layout, frame, stamp) for _, frame, _ in LIDARS]
         end = time.monotonic() + timeout_s
         while time.monotonic() < end:
             for publisher, cloud in zip(self.publishers, clouds):
@@ -137,6 +156,11 @@ class LayoutTest(unittest.TestCase):
         ranges = np.array(reference.ranges)
         seen = ranges < reference.range_max          # beams that hit a wall
         self.assertGreater(seen.sum(), 20, 'the walls must be in the scan')
+        # nothing closer than the walls: the no-return points on the LiDARs were cropped away
+        # (comparing the layouts alone would not show it, they would all keep them).
+        # 1 cm of slack for float rounding.
+        self.assertGreaterEqual(ranges[seen].min(), nearest_wall_m() - 0.01,
+                                'a no-return point (0, 0, 0) is in the scan')
         for layout, scan in scans.items():
             other = np.array(scan.ranges)
             # the same beams hit a wall, at the same range up to float rounding (the last bit of
